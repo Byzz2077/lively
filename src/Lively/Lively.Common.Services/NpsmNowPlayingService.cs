@@ -6,44 +6,69 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
+using System.Threading;
 
 namespace Lively.Common.Services
 {
     public class NpsmNowPlayingService : INowPlayingService
     {
         public event EventHandler<NowPlayingEventArgs> NowPlayingTrackChanged;
+        public event EventHandler<NowPlayingTimelineEventArgs> NowPlayingTimelineChanged;
 
         private static readonly bool isWindows11_OrGreater = Environment.OSVersion.Version.Build >= 22000;
+        private static readonly DateTime unixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        // Players don't always notify every change (or a notification is missed), so the timeline is also re-read now and then.
+        private const int timelinePollMs = 2000;
+        // A re-read only counts as a change if the live position disagrees by more than this (seconds).
+        private const double timelineDriftTolerance = 0.25;
         private readonly NowPlayingSessionManager manager = new NowPlayingSessionManager();
         private static readonly object lockObject = new object();
         private MediaPlaybackDataSource src;
         private NowPlayingSession session;
         private NowPlayingEventArgs model;
+        private NowPlayingTimelineEventArgs timeline;
+        private Timer timelineTimer;
 
         public NpsmNowPlayingService() { }
 
         public NowPlayingEventArgs CurrentTrack => model;
 
+        public NowPlayingTimelineEventArgs CurrentTimeline => timeline;
+
         public void Start()
         {
             manager.SessionListChanged += SessionListChanged;
             SessionListChanged(null, null);
+            timelineTimer = new Timer(_ => UpdateTimeline(), null, timelinePollMs, timelinePollMs);
         }
 
         public void Stop()
         {
             manager.SessionListChanged -= SessionListChanged;
+            timelineTimer?.Dispose();
+            timelineTimer = null;
+            if (src is not null)
+                src.MediaPlaybackDataChanged -= MediaPlaybackDataChanged;
         }
 
         private void SessionListChanged(object sender, NowPlayingSessionManagerEventArgs e)
         {
-            session = manager.CurrentSession;
-            SetupEvents();
+            lock (lockObject)
+            {
+                session = manager.CurrentSession;
+                SetupEvents();
+            }
             UpdateMedia();
+            UpdateTimeline();
         }
 
         private void SetupEvents()
         {
+            // Stop listening to the previous session, otherwise its events keep arriving after a switch.
+            if (src is not null)
+                src.MediaPlaybackDataChanged -= MediaPlaybackDataChanged;
+            src = null;
+
             if (session is not null)
             {
                 src = session.ActivateMediaPlaybackDataSource();
@@ -51,7 +76,12 @@ namespace Lively.Common.Services
             }
         }
 
-        private void MediaPlaybackDataChanged(object sender, MediaPlaybackDataChangedArgs e) => UpdateMedia();
+        private void MediaPlaybackDataChanged(object sender, MediaPlaybackDataChangedArgs e)
+        {
+            if (e.DataChangedEvent != MediaPlaybackDataChangedEvent.TimelinePropertiesChanged)
+                UpdateMedia();
+            UpdateTimeline();
+        }
 
         private void UpdateMedia()
         {
@@ -124,6 +154,85 @@ namespace Lively.Common.Services
                 }
             }
         }
+
+        private void UpdateTimeline()
+        {
+            NowPlayingTimelineEventArgs changed = null;
+            lock (lockObject)
+            {
+                try
+                {
+                    var now = ToUnixMs(DateTime.UtcNow);
+                    NowPlayingTimelineEventArgs next;
+                    if (session is null || src is null)
+                    {
+                        next = new NowPlayingTimelineEventArgs { PlaybackState = MediaPlaybackState.Closed.ToString(), PlaybackRate = 1, Timestamp = now, PositionSetTime = now };
+                    }
+                    else
+                    {
+                        var media = src.GetMediaObjectInfo();
+                        var info = src.GetMediaPlaybackInfo();
+                        var tl = src.GetMediaTimelineProperties();
+
+                        // PositionSetFileTime is the moment Position was valid. Some players leave it empty (year 1601) or
+                        // send nonsense; then the position is taken as "now".
+                        long setAt;
+                        try
+                        {
+                            setAt = ToUnixMs(tl.PositionSetFileTime.ToUniversalTime());
+                        }
+                        catch
+                        {
+                            setAt = 0;
+                        }
+                        if (setAt <= 0 || setAt > now + 5000)
+                            setAt = now;
+
+                        var start = tl.StartTime.TotalSeconds;
+                        var duration = tl.EndTime.TotalSeconds - start;
+                        var rate = info.PlaybackRate;
+                        next = new NowPlayingTimelineEventArgs
+                        {
+                            Title = media.Title,
+                            Artist = media.Artist,
+                            PlaybackState = info.PlaybackState.ToString(),
+                            PlaybackRate = rate > 0 && rate < 16 ? rate : 1,
+                            Position = Math.Max(0, tl.Position.TotalSeconds - start),
+                            PositionSetTime = setAt,
+                            Duration = duration > 0 ? duration : 0,
+                            Timestamp = now,
+                        };
+                    }
+
+                    if (IsSameTimeline(timeline, next, now))
+                        return;
+
+                    timeline = changed = next;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine(ex);
+                }
+            }
+            // Raised outside the lock: handlers marshal to the UI thread synchronously.
+            if (changed is not null)
+                NowPlayingTimelineChanged?.Invoke(this, changed);
+        }
+
+        private static bool IsSameTimeline(NowPlayingTimelineEventArgs a, NowPlayingTimelineEventArgs b, long now)
+        {
+            if (a is null || b is null)
+                return false;
+            if (a.PlaybackState != b.PlaybackState || a.Title != b.Title || a.Artist != b.Artist
+                || Math.Abs(a.Duration - b.Duration) > 0.5 || Math.Abs(a.PlaybackRate - b.PlaybackRate) > 0.001)
+                return false;
+            return Math.Abs(LivePosition(a, now) - LivePosition(b, now)) <= timelineDriftTolerance;
+        }
+
+        private static double LivePosition(NowPlayingTimelineEventArgs t, long now) =>
+            t.PlaybackState == nameof(MediaPlaybackState.Playing) ? t.Position + (now - t.PositionSetTime) / 1000.0 * t.PlaybackRate : t.Position;
+
+        private static long ToUnixMs(DateTime utc) => (long)(utc - unixEpoch).TotalMilliseconds;
 
         private static string CreateThumbnail(Stream stream)
         {

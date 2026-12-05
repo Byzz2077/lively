@@ -7,6 +7,7 @@ using Lively.Common.JsonConverters;
 using Lively.Common.Services;
 using Lively.Models.Enums;
 using Lively.Models.Message;
+using Lively.Models.Services;
 using Lively.Player.WebView2.Extensions.WebView2;
 using Microsoft.Web.WebView2.Core;
 using Newtonsoft.Json;
@@ -141,11 +142,21 @@ namespace Lively.Player.WebView2
                 "--autoplay-policy=no-user-gesture-required " +
                 // Disable SMTC.
                 "--disable-features=HardwareMediaKeyHandling ";
+            var userDataPath = startArgs.UserDataPath;
+            if (startArgs.CrossOrigin && startArgs.Type == WebPageType.local)
+            {
+                // Opt-in (LivelyInfo.json "--cross-origin"): lets a local wallpaper call web APIs that send no CORS headers.
+                webViewStartArgs += "--disable-web-security ";
+                // A WebView2 browser process only runs with one set of options, so these wallpapers get their own data folder
+                // and can run next to normal ones.
+                if (!string.IsNullOrEmpty(userDataPath))
+                    userDataPath = Path.Combine(userDataPath, "CrossOrigin");
+            }
             CoreWebView2EnvironmentOptions options = new CoreWebView2EnvironmentOptions(webViewStartArgs);
             // WebView2 does not have in-memory mode, ref: https://github.com/MicrosoftEdge/WebView2Feedback/issues/3637
             // Custom user data folder, ref: https://docs.microsoft.com/en-us/microsoft-edge/webview2/concepts/user-data-folder
-            $"Setting UserData path: {startArgs.UserDataPath}".SendLog(SendToParent);
-            var env = await CoreWebView2Environment.CreateAsync(null, startArgs.UserDataPath, options);
+            $"Setting UserData path: {userDataPath}".SendLog(SendToParent);
+            var env = await CoreWebView2Environment.CreateAsync(null, userDataPath, options);
             await webView.EnsureCoreWebView2Async(env);
 
             // Defaults
@@ -347,6 +358,22 @@ namespace Lively.Player.WebView2
 
                         }
                     };
+                    nowPlayingService.NowPlayingTimelineChanged += (s, e) => {
+                        try
+                        {
+                            if (isPaused)
+                                return;
+
+                            this.Invoke((Action)(() =>
+                            {
+                                _ = SendPlaybackTimeline(e);
+                            }));
+                        }
+                        catch (Exception ex)
+                        {
+                            ex.SendError(SendToParent, "Error sending playback timeline");
+                        }
+                    };
                     nowPlayingService.Start();
                 }
 
@@ -373,7 +400,8 @@ namespace Lively.Player.WebView2
 
                 if (startArgs.AudioVisualizer)
                 {
-                    visualizerService = new NAudioVisualizerService();
+                    visualizerService = new NAudioVisualizerService(startArgs.AudioSpectrum);
+                    var audioFunction = startArgs.AudioSpectrum ? "livelyAudioSpectrum" : "livelyAudioListener";
                     visualizerService.AudioDataAvailable += (s, e) => {
                         try
                         {
@@ -383,7 +411,7 @@ namespace Lively.Player.WebView2
                             //TODO: CefSharp CanExecuteJavascriptInMainFrame equivalent in webview
                             this.Invoke((Action)(() =>
                             {
-                                _ = webView.ExecuteScriptFunctionAsync("livelyAudioListener", e);
+                                _ = webView.ExecuteScriptFunctionAsync(audioFunction, e);
                             }));
                         }
                         catch { }
@@ -609,9 +637,22 @@ namespace Lively.Player.WebView2
                             Formatting.Indented);
 
                 if (startArgs.NowPlaying)
+                {
                     await webView.ExecuteScriptFunctionAsync("livelyCurrentTrack", JsonConvert.SerializeObject(nowPlayingService?.CurrentTrack, Formatting.Indented));
+                    await SendPlaybackTimeline(nowPlayingService?.CurrentTimeline);
+                }
             }
             isPaused = false;
+        }
+
+        // Optional API: only called when the page defines livelyPlaybackTimeline(json), so older wallpapers see no errors.
+        private async Task SendPlaybackTimeline(NowPlayingTimelineEventArgs timeline)
+        {
+            if (timeline is null || webView?.CoreWebView2 is null)
+                return;
+
+            var json = JsonConvert.SerializeObject(JsonConvert.SerializeObject(timeline));
+            await webView.ExecuteScriptAsync($"typeof livelyPlaybackTimeline === 'function' && livelyPlaybackTimeline({json});");
         }
 
         private async Task RestoreLivelyProperties(string propertyPath)

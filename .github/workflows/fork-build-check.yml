@@ -1,0 +1,21 @@
+# Fork only: compiles the parts of Lively this fork changes (web players + their services), so a broken merge
+# from upstream or a broken patch shows up as a failed run.
+name: Fork build check
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - uses: microsoft/setup-msbuild@v2
+      - name: WebView2 player
+        run: msbuild src/Lively/Lively.Player.WebView2/Lively.Player.WebView2.csproj -restore -m -v:minimal -p:Configuration=Release -p:Platform=x64
+      - name: CefSharp player
+        run: msbuild src/Lively/Lively.Player.CefSharp/Lively.Player.CefSharp.csproj -restore -m -v:minimal -p:Configuration=Release -p:Platform=x64

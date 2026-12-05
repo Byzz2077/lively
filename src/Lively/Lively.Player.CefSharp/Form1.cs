@@ -9,6 +9,7 @@ using Lively.Common.JsonConverters;
 using Lively.Common.Services;
 using Lively.Models.Enums;
 using Lively.Models.Message;
+using Lively.Models.Services;
 using Lively.Player.CefSharp.Extensions.CefSharp;
 using Lively.Player.CefSharp.Extensions.CefSharp.DevTools;
 using Newtonsoft.Json;
@@ -315,9 +316,20 @@ namespace Lively.Player.CefSharp
                 {
                     //update media state
                     chromeBrowser.ExecuteScriptAsync("livelyCurrentTrack", JsonConvert.SerializeObject(nowPlayingService?.CurrentTrack, Formatting.Indented));
+                    SendPlaybackTimeline(nowPlayingService?.CurrentTimeline);
                 }
             }
             isPaused = false;
+        }
+
+        // Optional API: only called when the page defines livelyPlaybackTimeline(json), so older wallpapers see no errors.
+        private void SendPlaybackTimeline(NowPlayingTimelineEventArgs timeline)
+        {
+            if (timeline is null || !chromeBrowser.CanExecuteJavascriptInMainFrame)
+                return;
+
+            var json = JsonConvert.SerializeObject(JsonConvert.SerializeObject(timeline));
+            chromeBrowser.ExecuteScriptAsync($"typeof livelyPlaybackTimeline === 'function' && livelyPlaybackTimeline({json});");
         }
 
         private void Form1_FormClosing(object sender, FormClosingEventArgs e)
@@ -357,6 +369,9 @@ namespace Lively.Player.CefSharp
                 settings.CefCommandLineArgs.Add("mute-audio", "1");
             //auto-play video without it being muted (default cef behaviour is overriden.)
             settings.CefCommandLineArgs.Add("autoplay-policy", "no-user-gesture-required");
+            // Opt-in (LivelyInfo.json "--cross-origin"): lets a local wallpaper call web APIs that send no CORS headers.
+            if (startArgs.CrossOrigin && startArgs.Type == WebPageType.local)
+                settings.CefCommandLineArgs.Add("disable-web-security");
             //disable smtc
             settings.CefCommandLineArgs.Add("disable-features", "HardwareMediaKeyHandling");
             settings.LogFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -486,7 +501,8 @@ namespace Lively.Player.CefSharp
                 initializedServices = true;
                 if (startArgs.AudioVisualizer)
                 {
-                    audioVisualizerService = new NAudioVisualizerService();
+                    audioVisualizerService = new NAudioVisualizerService(startArgs.AudioSpectrum);
+                    var audioFunction = startArgs.AudioSpectrum ? "livelyAudioSpectrum" : "livelyAudioListener";
                     audioVisualizerService.AudioDataAvailable += (s, data) =>
                     {
                         try
@@ -496,7 +512,7 @@ namespace Lively.Player.CefSharp
 
                             if (chromeBrowser.CanExecuteJavascriptInMainFrame) //if js context ready
                             {
-                                chromeBrowser.ExecuteScriptAsyncEx("livelyAudioListener", data);
+                                chromeBrowser.ExecuteScriptAsyncEx(audioFunction, data);
                             }
                         }
                         catch (Exception)
@@ -526,6 +542,16 @@ namespace Lively.Player.CefSharp
                             //TODO
 
                         }
+                    };
+                    nowPlayingService.NowPlayingTimelineChanged += (s, data) => {
+                        try
+                        {
+                            if (isPaused)
+                                return;
+
+                            SendPlaybackTimeline(data);
+                        }
+                        catch { }
                     };
                     nowPlayingService.Start();
                 }
