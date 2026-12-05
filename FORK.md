@@ -40,6 +40,24 @@ For `webaudio` wallpapers. Instead of `livelyAudioListener`, the page gets 128 v
 layout: 64 log-spaced bands (30 Hz – 16 kHz) for the left channel, then 64 for the right, low to high,
 about 60 times a second. 2048-point FFT with a Hann window per channel.
 
+### Wallpaper storage: `--storage <name>` → `window.livelyStorage`
+
+Lively normally runs web wallpapers in a temporary browser profile (unless "disk cache" is on in its settings),
+so `localStorage` and IndexedDB start empty every time the wallpaper starts. With this option (local wallpapers,
+WebView2 player) the page can keep files in `%LocalAppData%\Lively Wallpaper\WallpaperStorage\<name>\`.
+
+- Before the page's scripts run: `window.livelyStorage = { name, preload }`, where `preload` holds every entry of
+  the store named `preload` (up to 1 MB), so a page can restore settings synchronously.
+- Requests through `chrome.webview.postMessage`, answers arrive as `message` events:
+
+```js
+// request  { kind: "lively-storage", id, op: "get" | "put" | "del", store, key, value: JSON text (put only) }
+// answer   { kind: "lively-storage", id, ok, value: JSON text or null, error }
+```
+
+One file per entry, `<store>\<readable key>~<hash>.json` holding `{ key, saved, value }`. Store names: letters,
+digits, `-`, `_`, `.`; values must be JSON, at most 4 MB. Requests run one at a time in the order sent.
+
 ### Cross-origin requests: `--cross-origin`
 
 Starts the browser for that local wallpaper with web security off, so it can call web APIs that send no CORS

@@ -3,6 +3,7 @@ using Lively.Common;
 using Lively.Common.Extensions;
 using Lively.Common.Helpers;
 using Lively.Common.Helpers.Pinvoke;
+using Lively.Common.Helpers.Storage;
 using Lively.Common.JsonConverters;
 using Lively.Common.Services;
 using Lively.Models.Enums;
@@ -11,6 +12,7 @@ using Lively.Models.Services;
 using Lively.Player.WebView2.Extensions.WebView2;
 using Microsoft.Web.WebView2.Core;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -258,6 +260,7 @@ namespace Lively.Player.WebView2
                 case WebPageType.local:
                     {
                         $"Opening local project: {startArgs.Url}".SendLog(SendToParent);
+                        await SetupWallpaperStorage();
                         webView.NavigateToLocalPath(startArgs.Url);
                     }
                     break;
@@ -295,6 +298,107 @@ namespace Lively.Player.WebView2
                 // Open new tab/window  hyperlink (target="_blank") in default browser.
                 LinkUtil.OpenBrowser(e.Uri);
             }
+        }
+
+        // ---- wallpaper storage (opt-in, "--storage <name>"): files kept between runs, see WallpaperStorage ----
+        private WallpaperStorage wallpaperStorage;
+        private Task storageQueue = Task.CompletedTask;
+
+        private async Task SetupWallpaperStorage()
+        {
+            if (string.IsNullOrWhiteSpace(startArgs.Storage))
+                return;
+
+            try
+            {
+                wallpaperStorage = new WallpaperStorage(startArgs.Storage);
+                var preload = "{}";
+                try
+                {
+                    preload = wallpaperStorage.ReadPreload();
+                }
+                catch (Exception ex)
+                {
+                    ex.SendError(SendToParent, "Failed to read wallpaper storage preload");
+                }
+                // Runs before the page's own scripts, so the page knows right away that storage exists.
+                await webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                    $"window.livelyStorage={{name:{JsonConvert.SerializeObject(wallpaperStorage.Name)},preload:{preload}}};");
+                webView.CoreWebView2.WebMessageReceived += WallpaperStorage_WebMessageReceived;
+                $"Wallpaper storage: {wallpaperStorage.RootDir}".SendLog(SendToParent);
+            }
+            catch (Exception ex)
+            {
+                wallpaperStorage = null;
+                ex.SendError(SendToParent, "Wallpaper storage unavailable");
+            }
+        }
+
+        // Request:  { kind: "lively-storage", id, op: "get" | "put" | "del", store, key, value (JSON text, put only) }
+        // Reply:    { kind: "lively-storage", id, ok, value (JSON text or null), error }
+        private void WallpaperStorage_WebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            JObject msg;
+            try
+            {
+                msg = JObject.Parse(e.WebMessageAsJson);
+            }
+            catch
+            {
+                return;
+            }
+            if ((string)msg["kind"] != "lively-storage" || wallpaperStorage is null)
+                return;
+            // Only the wallpaper page itself (served from its local folder).
+            if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var source) || source.Scheme != "https" || !source.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var id = msg["id"];
+            var op = (string)msg["op"];
+            var store = (string)msg["store"];
+            var key = (string)msg["key"];
+            var value = (string)msg["value"];
+            // One request at a time, in the order they came, off the UI thread.
+            storageQueue = storageQueue.ContinueWith(_ =>
+            {
+                var reply = new JObject { ["kind"] = "lively-storage", ["id"] = id };
+                try
+                {
+                    switch (op)
+                    {
+                        case "get":
+                            reply["value"] = wallpaperStorage.Get(store, key);
+                            break;
+                        case "put":
+                            wallpaperStorage.Put(store, key, value);
+                            break;
+                        case "del":
+                            wallpaperStorage.Delete(store, key);
+                            break;
+                        default:
+                            throw new ArgumentException("Unknown storage operation.");
+                    }
+                    reply["ok"] = true;
+                }
+                catch (Exception ex)
+                {
+                    reply["ok"] = false;
+                    reply["error"] = ex.Message;
+                }
+
+                try
+                {
+                    this.BeginInvoke((Action)(() =>
+                    {
+                        try
+                        {
+                            webView?.CoreWebView2?.PostWebMessageAsJson(reply.ToString(Formatting.None));
+                        }
+                        catch { }
+                    }));
+                }
+                catch { }
+            }, TaskScheduler.Default);
         }
 
         private void CoreWebView2_DownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs e)
