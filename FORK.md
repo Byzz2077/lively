@@ -52,7 +52,7 @@ Only give this to wallpapers you trust: the page can then read any website the b
 ```
 git remote add upstream https://github.com/rocksdanister/lively.git   # once
 git fetch upstream
-git merge upstream/main          # conflicts, if any, are in the files listed above
+git merge upstream/core-separation   # upstream default branch; conflicts, if any, are in the files listed above
 ```
 
 The `Fork build check` workflow compiles the two web players on every push (enable Actions for the fork first).
