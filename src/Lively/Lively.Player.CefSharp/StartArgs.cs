@@ -68,6 +68,16 @@ namespace Lively.Player.CefSharp
         Required = false)]
         public bool NowPlaying { get; set; }
 
+        [Option("wallpaper-audio-spectrum",
+        Required = false,
+        HelpText = "Send the audio as 64 log-spaced bands per channel to livelyAudioSpectrum() instead of livelyAudioListener().")]
+        public bool AudioSpectrum { get; set; }
+
+        [Option("wallpaper-cross-origin",
+        Required = false,
+        HelpText = "Let a local wallpaper request any website (disables the browser's cross-origin checks). Opt in per wallpaper with --cross-origin in LivelyInfo.json.")]
+        public bool CrossOrigin { get; set; }
+
         [Option("wallpaper-pause-event",
         Required = false,
         HelpText = "Wallpaper playback changed notify")]
