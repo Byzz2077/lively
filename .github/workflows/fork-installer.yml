@@ -10,6 +10,7 @@ on:
   workflow_dispatch:
   push:
     branches: [kinetic-lyrics-v2.2.1.0]
+    paths-ignore: ['**.md']
 
 permissions:
   contents: write

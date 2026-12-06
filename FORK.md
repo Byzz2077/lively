@@ -71,20 +71,13 @@ Only give this to wallpapers you trust: the page can then read any website the b
 - `kinetic-lyrics-v2.2.1.0`: the same additions on top of the latest Lively release (v2.2.1.0). The player built
   from this branch drops into an installed Lively 2.2.1.0, so you don't have to build all of Lively.
 
-## Trying it without building Lively
+## Installing
 
-The additions only touch the web player, and Lively passes a wallpaper's arguments to the player as they are,
-so replacing the player is enough:
-
-1. Install Lively 2.2.1.0 with the installer from the GitHub releases page (the Microsoft Store version's files
-   can't be replaced).
-2. Download the `Lively.Player.WebView2-x64` artifact from the latest `Fork build check` run of the
-   `kinetic-lyrics-v2.2.1.0` branch (Actions tab).
-3. Close Lively (tray icon > Exit), back up `<install folder>\plugins\webview2` (by default
-   `%LocalAppData%\Programs\Lively Wallpaper\plugins\webview2`), and copy the artifact's files over it.
-4. Start Lively and add the wallpaper.
-
-To undo, put the backup back. Updating Lively replaces the player with the stock one.
+The `Fork installer` workflow builds `lively_kinetic_setup_<version>.exe` on every push to
+`kinetic-lyrics-v2.2.1.0` and publishes it under Releases. It is the official Lively 2.2.1.0 with this fork's
+WebView2 player in place of the stock one (Lively passes a wallpaper's arguments to the player unchanged, so the
+rest of Lively needs no changes). It uses Lively's own setup script, so it replaces an existing Lively install;
+settings and wallpapers are kept. Use the installer, not the Microsoft Store version.
 
 ## Keeping up to date with upstream
 
