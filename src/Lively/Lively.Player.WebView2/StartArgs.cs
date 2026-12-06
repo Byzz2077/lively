@@ -83,6 +83,11 @@ namespace Lively.Player.WebView2
         HelpText = "Name of the folder a local wallpaper may keep files in between runs (window.livelyStorage).")]
         public string Storage { get; set; }
 
+        [Option("wallpaper-oauth",
+        Required = false,
+        HelpText = "Let a local wallpaper open a sign-in page in the browser and receive the loopback redirect (window.livelyOAuth).")]
+        public bool OAuth { get; set; }
+
         [Option("wallpaper-cross-origin",
         Required = false,
         HelpText = "Let a local wallpaper request any website (disables the browser's cross-origin checks). Opt in per wallpaper with --cross-origin in LivelyInfo.json.")]
