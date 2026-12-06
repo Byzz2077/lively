@@ -3,6 +3,7 @@ using Lively.Common;
 using Lively.Common.Extensions;
 using Lively.Common.Helpers;
 using Lively.Common.Helpers.Pinvoke;
+using Lively.Common.Helpers.Network;
 using Lively.Common.Helpers.Storage;
 using Lively.Common.JsonConverters;
 using Lively.Common.Services;
@@ -260,7 +261,7 @@ namespace Lively.Player.WebView2
                 case WebPageType.local:
                     {
                         $"Opening local project: {startArgs.Url}".SendLog(SendToParent);
-                        await SetupWallpaperStorage();
+                        await SetupHostBridge();
                         webView.NavigateToLocalPath(startArgs.Url);
                     }
                     break;
@@ -304,39 +305,43 @@ namespace Lively.Player.WebView2
         private WallpaperStorage wallpaperStorage;
         private Task storageQueue = Task.CompletedTask;
 
-        private async Task SetupWallpaperStorage()
+        private async Task SetupHostBridge()
         {
-            if (string.IsNullOrWhiteSpace(startArgs.Storage))
-                return;
-
-            try
+            var script = new StringBuilder();
+            if (!string.IsNullOrWhiteSpace(startArgs.Storage))
             {
-                wallpaperStorage = new WallpaperStorage(startArgs.Storage);
-                var preload = "{}";
                 try
                 {
-                    preload = wallpaperStorage.ReadPreload();
+                    wallpaperStorage = new WallpaperStorage(startArgs.Storage);
+                    var preload = "{}";
+                    try
+                    {
+                        preload = wallpaperStorage.ReadPreload();
+                    }
+                    catch (Exception ex)
+                    {
+                        ex.SendError(SendToParent, "Failed to read wallpaper storage preload");
+                    }
+                    script.Append($"window.livelyStorage={{name:{JsonConvert.SerializeObject(wallpaperStorage.Name)},preload:{preload}}};");
+                    $"Wallpaper storage: {wallpaperStorage.RootDir}".SendLog(SendToParent);
                 }
                 catch (Exception ex)
                 {
-                    ex.SendError(SendToParent, "Failed to read wallpaper storage preload");
+                    wallpaperStorage = null;
+                    ex.SendError(SendToParent, "Wallpaper storage unavailable");
                 }
-                // Runs before the page's own scripts, so the page knows right away that storage exists.
-                await webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                    $"window.livelyStorage={{name:{JsonConvert.SerializeObject(wallpaperStorage.Name)},preload:{preload}}};");
-                webView.CoreWebView2.WebMessageReceived += WallpaperStorage_WebMessageReceived;
-                $"Wallpaper storage: {wallpaperStorage.RootDir}".SendLog(SendToParent);
             }
-            catch (Exception ex)
-            {
-                wallpaperStorage = null;
-                ex.SendError(SendToParent, "Wallpaper storage unavailable");
-            }
+            if (startArgs.OAuth)
+                script.Append("window.livelyOAuth=true;");
+
+            if (script.Length == 0)
+                return;
+            // Runs before the page's own scripts, so the page knows right away what the host offers.
+            await webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(script.ToString());
+            webView.CoreWebView2.WebMessageReceived += HostBridge_WebMessageReceived;
         }
 
-        // Request:  { kind: "lively-storage", id, op: "get" | "put" | "del", store, key, value (JSON text, put only) }
-        // Reply:    { kind: "lively-storage", id, ok, value (JSON text or null), error }
-        private void WallpaperStorage_WebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        private void HostBridge_WebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             JObject msg;
             try
@@ -347,12 +352,62 @@ namespace Lively.Player.WebView2
             {
                 return;
             }
-            if ((string)msg["kind"] != "lively-storage" || wallpaperStorage is null)
-                return;
             // Only the wallpaper page itself (served from its local folder).
             if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var source) || source.Scheme != "https" || !source.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
                 return;
 
+            switch ((string)msg["kind"])
+            {
+                case "lively-storage":
+                    if (wallpaperStorage != null)
+                        HandleStorageMessage(msg);
+                    break;
+                case "lively-oauth":
+                    if (startArgs.OAuth)
+                        _ = HandleOAuthMessage(msg);
+                    break;
+            }
+        }
+
+        // Request:  { kind: "lively-oauth", id, url (https sign-in page), port, path }
+        // Reply:    { kind: "lively-oauth", id, ok, value ("/path?query" the browser came back with), error }
+        private async Task HandleOAuthMessage(JObject msg)
+        {
+            var reply = new JObject { ["kind"] = "lively-oauth", ["id"] = msg["id"] };
+            try
+            {
+                var port = (int?)msg["port"] ?? 0;
+                reply["value"] = await LoopbackOAuth.SignInAsync((string)msg["url"], port, (string)msg["path"], TimeSpan.FromMinutes(5));
+                reply["ok"] = true;
+            }
+            catch (Exception ex)
+            {
+                reply["ok"] = false;
+                reply["error"] = ex.Message;
+            }
+            PostToPage(reply);
+        }
+
+        private void PostToPage(JObject reply)
+        {
+            try
+            {
+                this.BeginInvoke((Action)(() =>
+                {
+                    try
+                    {
+                        webView?.CoreWebView2?.PostWebMessageAsJson(reply.ToString(Formatting.None));
+                    }
+                    catch { }
+                }));
+            }
+            catch { }
+        }
+
+        // Request:  { kind: "lively-storage", id, op: "get" | "put" | "del", store, key, value (JSON text, put only) }
+        // Reply:    { kind: "lively-storage", id, ok, value (JSON text or null), error }
+        private void HandleStorageMessage(JObject msg)
+        {
             var id = msg["id"];
             var op = (string)msg["op"];
             var store = (string)msg["store"];
@@ -386,18 +441,7 @@ namespace Lively.Player.WebView2
                     reply["error"] = ex.Message;
                 }
 
-                try
-                {
-                    this.BeginInvoke((Action)(() =>
-                    {
-                        try
-                        {
-                            webView?.CoreWebView2?.PostWebMessageAsJson(reply.ToString(Formatting.None));
-                        }
-                        catch { }
-                    }));
-                }
-                catch { }
+                PostToPage(reply);
             }, TaskScheduler.Default);
         }
 

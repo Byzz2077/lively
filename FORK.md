@@ -58,6 +58,21 @@ WebView2 player) the page can keep files in `%LocalAppData%\Lively Wallpaper\Wal
 One file per entry, `<store>\<readable key>~<hash>.json` holding `{ key, saved, value }`. Store names: letters,
 digits, `-`, `_`, `.`; values must be JSON, at most 4 MB. Requests run one at a time in the order sent.
 
+### Browser sign-in: `--oauth` → `window.livelyOAuth`
+
+For wallpapers that sign in to a service with OAuth (PKCE, no client secret), e.g. Spotify. The page asks Lively
+to open the provider's sign-in page in the default browser and to catch the redirect back to
+`http://127.0.0.1:<port><path>`; the page then exchanges the code for tokens itself.
+
+```js
+// request  { kind: "lively-oauth", id, url: "https://...authorize?...", port: 43821, path: "/callback" }
+// answer   { kind: "lively-oauth", id, ok, value: "/callback?code=...&state=...", error }
+chrome.webview.postMessage(request);
+```
+
+Only `https` sign-in URLs, ports 1024–65535, one sign-in at a time (a new one cancels the old), 5 minute timeout.
+WebView2 player only.
+
 ### Cross-origin requests: `--cross-origin`
 
 Starts the browser for that local wallpaper with web security off, so it can call web APIs that send no CORS
