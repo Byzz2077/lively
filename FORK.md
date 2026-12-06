@@ -65,6 +65,20 @@ headers (as Wallpaper Engine allows). Only applies to local wallpapers. In the W
 use their own data folder (`<user data>\CrossOrigin`), so they can run next to normal ones.
 Only give this to wallpapers you trust: the page can then read any website the browser can reach.
 
+## Branches
+
+- `kinetic-lyrics-api`: the additions on top of upstream's development branch (`core-separation`).
+- `kinetic-lyrics-v2.2.1.0`: the same additions on top of the latest Lively release (v2.2.1.0). The player built
+  from this branch drops into an installed Lively 2.2.1.0, so you don't have to build all of Lively.
+
+## Installing
+
+The `Fork installer` workflow builds `lively_kinetic_setup_<version>.exe` on every push to
+`kinetic-lyrics-v2.2.1.0` and publishes it under Releases. It is the official Lively 2.2.1.0 with this fork's
+WebView2 player in place of the stock one (Lively passes a wallpaper's arguments to the player unchanged, so the
+rest of Lively needs no changes). It uses Lively's own setup script, so it replaces an existing Lively install;
+settings and wallpapers are kept. Use the installer, not the Microsoft Store version.
+
 ## Keeping up to date with upstream
 
 ```
