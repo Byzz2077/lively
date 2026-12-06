@@ -1,0 +1,110 @@
+# Fork only: builds a Lively installer with this fork's web players.
+#
+# The fork only changes the web wallpaper players (plugins\webview2, plugins\cef). Everything else is taken
+# unchanged from the official Lively release this branch is based on: its installer is unpacked, the two players
+# are replaced with the ones built here, and the result is packed again with Lively's own Inno Setup script.
+# The installer is published as a release of this fork, so it can be downloaded without signing in.
+name: Fork installer
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [kinetic-lyrics-v2.2.1.0]
+
+permissions:
+  contents: write
+
+env:
+  BASE_VERSION: v2.2.1.0   # official release the branch is based on
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Build web players
+        run: |
+          msbuild src/Lively/Lively.Player.WebView2/Lively.Player.WebView2.csproj -restore -m -v:minimal -p:Configuration=Release -p:Platform=x64
+          msbuild src/Lively/Lively.Player.CefSharp/Lively.Player.CefSharp.csproj -restore -m -v:minimal -p:Configuration=Release -p:Platform=x64
+
+      - name: Get the official installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force official | Out-Null
+          gh release download $env:BASE_VERSION -R rocksdanister/lively -p "*.exe" -D official
+          Get-ChildItem official | Format-Table Name, Length
+
+      - name: Install tools
+        run: choco install innoextract innosetup -y --no-progress
+
+      - name: Unpack official installer
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem official -Filter *.exe | Sort-Object Length -Descending | Select-Object -First 1
+          Write-Host "Unpacking $($setup.Name)"
+          innoextract --silent -d unpacked $setup.FullName
+          Get-ChildItem unpacked | Format-Table Name
+          Get-ChildItem unpacked\app | Format-Table Name
+          Get-ChildItem unpacked\app\plugins | Format-Table Name
+          if (Test-Path unpacked\tmp) { Get-ChildItem unpacked\tmp -Recurse | Format-Table FullName, Length }
+
+      - name: Assemble files
+        shell: pwsh
+        run: |
+          $inst = "src\installer"
+          $rel = "$inst\Release"
+          Copy-Item unpacked\app $rel -Recurse
+          foreach ($p in @(@{src="src\Lively\Lively.Player.WebView2\bin\x64\Release"; dst="$rel\plugins\webview2"},
+                           @{src="src\Lively\Lively.Player.CefSharp\bin\x64\Release"; dst="$rel\plugins\cef"})) {
+            if (-not (Test-Path $p.dst)) { Write-Host "skip $($p.dst): not in the official release"; continue }
+            Copy-Item "$($p.src)\*" $p.dst -Recurse -Force
+            Write-Host "replaced $($p.dst)"
+          }
+          # redistributables the setup script installs, taken from the official installer
+          New-Item -ItemType Directory -Force "$inst\VC", "$inst\dotnetcore" | Out-Null
+          $tmp = Get-ChildItem unpacked\tmp -Recurse -File
+          $vc = $tmp | Where-Object Name -like "VC_redist*.exe" | Select-Object -First 1
+          $rt = $tmp | Where-Object Name -like "windowsdesktop-runtime-*.exe" | Select-Object -First 1
+          $nc = $tmp | Where-Object Name -eq "netcorecheck.exe" | Select-Object -First 1
+          if (-not $vc -or -not $rt -or -not $nc) { throw "redistributables not found in the official installer" }
+          Copy-Item $vc.FullName "$inst\VC\VC_redist.x64.exe"
+          Copy-Item $rt.FullName "$inst\dotnetcore\"
+          Copy-Item $nc.FullName "$inst\dotnetcore\"
+          # point the script at the runtime that is actually there
+          $rtVer = [regex]::Match($rt.Name, 'runtime-([\d.]+)-').Groups[1].Value
+          $iss = Get-Content "$inst\Script_x64.iss" -Raw
+          $iss = $iss -replace 'windowsdesktop-runtime-[\d.]+-win-x64\.exe', $rt.Name
+          $iss = $iss -replace "NetCoreNeedsInstall\('[\d.]+'\)", "NetCoreNeedsInstall('$rtVer')"
+          $iss = $iss -replace '\.NET Desktop Runtime [\d.]+\.\.\.', ".NET Desktop Runtime $rtVer..."
+          $ver = $env:BASE_VERSION.TrimStart('v')
+          $iss = $iss -replace '#define MyAppVersion "[^"]*"', "#define MyAppVersion `"$ver`""
+          $iss = $iss -replace 'OutputBaseFilename=\S+', "OutputBaseFilename=lively_kinetic_setup_$ver"
+          $iss = $iss -replace '(?m)^;AppVerName=.*$', "AppVerName=Lively Wallpaper $ver (Kinetic Lyrics fork)"
+          Set-Content "$inst\Script_x64.iss" $iss -Encoding utf8BOM
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" src\installer\Script_x64.iss
+          Get-ChildItem src\installer\Output | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lively-kinetic-installer
+          path: src/installer/Output/*.exe
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "$($env:BASE_VERSION)-kinetic.$($env:GITHUB_RUN_NUMBER)"
+          $notes = "Lively $($env:BASE_VERSION) with this fork's web players (playback timeline, audio spectrum, cross-origin, wallpaper storage). Built from $($env:GITHUB_SHA). See FORK.md."
+          gh release create $tag (Get-ChildItem src\installer\Output\*.exe).FullName -R $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Lively $($env:BASE_VERSION) + Kinetic Lyrics additions ($tag)" --notes $notes
